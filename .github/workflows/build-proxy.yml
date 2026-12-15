@@ -1,0 +1,65 @@
+name: Build UE5 Media Proxy DLL
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 curl jq tar xz-utils unzip git
+
+      - name: Download llvm-mingw (x86_64)
+        run: |
+          URL=$(curl -s https://github.com \
+
+            | jq -r '.assets[] | select(.name | test("ucrt-ubuntu-.*-x86_64\\.tar\\.xz$")) | .browser_download_url' \
+            | head -n 1)
+          test -n "$URL"
+          curl -L "$URL" -o llvm-mingw.tar.xz
+          mkdir -p "$HOME/llvm-mingw"
+          tar -xJf llvm-mingw.tar.xz -C "$HOME/llvm-mingw" --strip-components=1
+          echo "$HOME/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Clone fix repositories
+        run: |
+          git clone --depth 1 https://github.com ue5-fix
+          git clone --depth 1 https://github.com macgamefix
+
+      - name: Fetch reference x86_64-windows version.dll from Wine
+        run: |
+          WINE_URL=$(curl -s https://github.com \
+
+            | jq -r '.assets[] | select(.name | test("amd64\\.tar\\.xz$")) | .browser_download_url' \
+            | head -n 1)
+          test -n "$WINE_URL"
+          curl -L "$WINE_URL" -o wine.tar.xz
+          mkdir -p wine-extract
+          tar -xJf wine.tar.xz -C wine-extract --strip-components=1
+          REF_DLL=$(find wine-extract -path "*/x86_64-windows/version.dll" | head -n 1)
+          test -n "$REF_DLL"
+          cp "$REF_DLL" ./version.dll
+
+      - name: Compile proxy version.dll
+        run: |
+          mkdir -p out
+          cp ./version.dll out/version_real.dll
+          BUILD_SCRIPT=$(find macgamefix ue5-fix -name "build-proxy.sh" | head -n 1)
+          FIX_SRC=$(find macgamefix ue5-fix -name "ue5-media-fix.c" | head -n 1)
+          test -n "$BUILD_SCRIPT" && test -n "$FIX_SRC"
+          chmod +x "$BUILD_SCRIPT"
+          "$BUILD_SCRIPT" "$PWD/version.dll" "$FIX_SRC"
+          BUILT_DLL=$(find . -maxdepth 3 -name "version.dll" ! -path "./version.dll" ! -path "./out/*" | head -n 1)
+          test -n "$BUILT_DLL"
+          cp "$BUILT_DLL" out/version.dll
+
+      - name: Upload compiled DLLs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ue5-media-version-proxy
+          path: |
+            out/version.dll
+            out/version_real.dll
